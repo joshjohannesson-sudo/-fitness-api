@@ -1,8 +1,17 @@
-import OpenAI from "openai";
+import Anthropic from "@anthropic-ai/sdk";
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
+const anthropic = new Anthropic({
+  apiKey: process.env.ANTHROPIC_API_KEY,
 });
+
+// Detect the image type from the base64 data (Claude needs the correct media_type)
+function detectMediaType(base64) {
+  if (base64.startsWith("/9j/")) return "image/jpeg";
+  if (base64.startsWith("iVBORw0KGgo")) return "image/png";
+  if (base64.startsWith("R0lGOD")) return "image/gif";
+  if (base64.startsWith("UklGR")) return "image/webp";
+  return "image/jpeg"; // sensible default
+}
 
 export default async function handler(req, res) {
   // Only allow POST requests
@@ -11,24 +20,29 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { image } = req.body;
+    let { image } = req.body;
 
     if (!image) {
       return res.status(400).json({ error: "No image provided" });
     }
 
-    // Call OpenAI API with vision capability
-    const response = await openai.chat.completions.create({
-      model: "gpt-4-vision",
+    // Strip a data URL prefix if the client sent one (e.g. "data:image/png;base64,...")
+    image = image.replace(/^data:image\/\w+;base64,/, "");
+
+    // Call Claude with vision capability
+    const response = await anthropic.messages.create({
+      model: "claude-sonnet-5-5",
       max_tokens: 1024,
       messages: [
         {
           role: "user",
           content: [
             {
-              type: "image_url",
-              image_url: {
-                url: `data:image/jpeg;base64,${image}`,
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: detectMediaType(image),
+                data: image,
               },
             },
             {
@@ -50,13 +64,13 @@ export default async function handler(req, res) {
     });
 
     // Extract text from response
-    const textContent = response.choices[0].message.content;
-    if (!textContent) {
+    const textBlock = response.content.find((block) => block.type === "text");
+    if (!textBlock || !textBlock.text) {
       return res.status(500).json({ error: "No text in response" });
     }
 
-    // Parse JSON from OpenAI's response
-    const jsonMatch = textContent.match(/\{[\s\S]*\}/);
+    // Parse JSON from Claude's response
+    const jsonMatch = textBlock.text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
       return res.status(500).json({ error: "Could not parse food data" });
     }
@@ -77,6 +91,8 @@ export default async function handler(req, res) {
     return res.status(200).json(result);
   } catch (error) {
     console.error("Error analyzing food:", error);
-    return res.status(500).json({ error: "Failed to analyze food", details: error.message });
+    return res
+      .status(500)
+      .json({ error: "Failed to analyze food", details: error.message });
   }
 }
